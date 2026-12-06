@@ -36,7 +36,7 @@ return {
 			'<leader>a',
 			function()
 				local aerial = require('aerial')
-				local is_open = aerial.nav_is_open()
+				local is_open = aerial.is_open()
 				local bufnr = vim.api.nvim_get_current_buf()
 				aerial.toggle()
 				if not is_open then
