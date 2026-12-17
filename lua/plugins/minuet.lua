@@ -9,41 +9,66 @@ return {
 			vim.deepcopy(minuet_config.default_system_prefix_first)
 
 		default_system.guidelines =
-			default_system.guidelines .. '\n- You are an inline single-word completion engine. Return ONLY the single word or identifier that positionally best fits at cursorPosition.' .. '\n- Preserve exact pluralization and casing from the surrounding context or referenced names.' .. '\n- Stop immediately after the word. Do not output punctuation, colons, values, or subsequent tokens.'
+			table.concat(
+				{
+					default_system.guidelines,
+					'- You are an inline single-word completion engine. Return ONLY the single word or identifier that positionally best fits at cursorPosition.',
+					'- Preserve exact pluralization and casing from the surrounding context or referenced names.',
+					'- Stop immediately after the word. Do not output punctuation, colons, values, or subsequent tokens.'
+				},
+				'\n'
+			)
 
-		-- Enrich context with package.json dependencies when available
-		chat_input.language = function(before, after, opts)
-			local lang_comment = require('minuet.utils').add_language_comment()
+		-- Enrich context with package.json dependencies (cached by file mtime)
+		local pkg_cache = {}
+		local function get_package_deps()
 			local root = vim.fs.root(0, { 'package.json', '.git' })
-			if root then
-				local pkg_file = root .. '/package.json'
-				if vim.fn.filereadable(pkg_file) == 1 then
-					local lines = vim.fn.readfile(pkg_file)
-					local ok, parsed =
-						pcall(vim.json.decode, table.concat(lines, ''))
-					if ok and parsed then
-						local deps = {}
-						if parsed.dependencies then
-							for k in pairs(parsed.dependencies) do
-								table.insert(deps, k)
-							end
-						end
-						if parsed.devDependencies then
-							for k in pairs(parsed.devDependencies) do
-								table.insert(deps, k)
-							end
-						end
-						if #deps > 0 then
-							table.sort(deps)
-							return lang_comment .. '\n# Project dependencies: ' .. table.concat(
-								deps,
-								', '
-							)
-						end
-					end
+			if not root then
+				return nil
+			end
+
+			local pkg_file = root .. '/package.json'
+			local stat = vim.uv.fs_stat(pkg_file)
+			if not stat or stat.type ~= 'file' then
+				return nil
+			end
+
+			local cached = pkg_cache[pkg_file]
+			if cached and cached.mtime == stat.mtime.sec then
+				return cached.deps
+			end
+
+			local ok_read, lines = pcall(vim.fn.readfile, pkg_file)
+			if not ok_read then
+				return nil
+			end
+
+			local ok_json, parsed =
+				pcall(vim.json.decode, table.concat(lines, '\n'))
+			if not ok_json or type(parsed) ~= 'table' then
+				return nil
+			end
+
+			local deps = {}
+			for _, key in ipairs({ 'dependencies', 'devDependencies' }) do
+				for k in pairs(parsed[key] or {}) do
+					table.insert(deps, k)
 				end
 			end
-			return lang_comment
+
+			table.sort(deps)
+			local result = #deps > 0 and table.concat(deps, ', ') or nil
+			pkg_cache[pkg_file] = {
+				mtime = stat.mtime.sec,
+				deps = result
+			}
+			return result
+		end
+
+		chat_input.language = function()
+			local lang = require('minuet.utils').add_language_comment()
+			local deps = get_package_deps()
+			return deps and (lang .. '\n# Project dependencies: ' .. deps) or lang
 		end
 
 		require('minuet').setup({
